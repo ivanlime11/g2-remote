@@ -1,0 +1,507 @@
+1371a
+    view_free(app->view_ui);
+    furi_record_close(RECORD_NOTIFICATION);
+.
+1369a
+    view_dispatcher_remove_view(app->view_dispatcher, APP_VIEW_DETAILS);
+.
+1359a
+    furi_timer_stop(app->ui_timer);
+    furi_timer_free(app->ui_timer);
+.
+1351a
+    furi_timer_start(app->ui_timer, furi_ms_to_ticks(1000));
+.
+1308a
+    app->ui_timer = furi_timer_alloc(g2_ui_timer_callback, FuriTimerTypePeriodic, app);
+.
+1304c
+    view_dispatcher_add_view(app->view_dispatcher, APP_VIEW_DETAILS, app->view);
+    view_dispatcher_add_view(app->view_dispatcher, APP_VIEW_MAIN, app->view_ui);
+.
+1300a
+    app->notif = furi_record_open(RECORD_NOTIFICATION);
+    g2_ui_load_auto_lock(app);
+    app->battery = furi_hal_power_get_pct();
+    app->view_ui = view_alloc();
+    view_allocate_model(app->view_ui, ViewModelTypeLocking, sizeof(G2UiModel));
+    with_view_model(app->view_ui, G2UiModel * m, { m->battery = app->battery; }, false);
+    view_set_context(app->view_ui, app);
+    view_set_orientation(app->view_ui, ViewOrientationVerticalFlip);
+    view_set_draw_callback(app->view_ui, g2_ui_draw);
+    view_set_input_callback(app->view_ui, g2_ui_input_main);
+
+.
+1298,1299c
+    view_set_input_callback(app->view, g2_ui_input_details);
+.
+1242a
+    if(event == G2RingEventUiTick) {
+        g2_ui_tick(app);
+        return true;
+    }
+.
+1225a
+static bool g2_ui_input_details(InputEvent* event, void* context) {
+    return g2_ui_input(context, event, false);
+}
+
+static void g2_ui_timer_callback(void* context) {
+    G2RingApp* app = context;
+    view_dispatcher_send_custom_event(app->view_dispatcher, G2RingEventUiTick);
+}
+
+.
+1221,1223c
+static bool g2_ui_input_main(InputEvent* event, void* context) {
+    return g2_ui_input(context, event, true);
+.
+1218c
+    return true;
+.
+1214d
+1211d
+1206,1208c
+    case G2ActSelect:
+        if(event->type == InputTypeShort) {
+            g2_ui_send(app, GESTURE_TAP, "Select", true);
+        } else if(event->type == InputTypeLong) {
+            app->ai_held = true;
+            if(g2_ring_emit(app, GESTURE_TOUCH_DOWN, "touch") == G2EmitSent) {
+                /* the glasses drop reports closer than the gap */
+                furi_delay_ms(G2_MIN_REPORT_GAP_MS + 20);
+            }
+            g2_ui_send(app, GESTURE_LONG_PRESS, "Conversate", true);
+        } else if(event->type == InputTypeRelease && app->ai_held) {
+            app->ai_held = false;
+            g2_ring_emit(app, GESTURE_LONG_PRESS_RELEASE, "release");
+        }
+        break;
+    case G2ActMenu:
+        if(event->type == InputTypeShort && app->menu_step == 0) {
+            g2_ui_send(app, GESTURE_TAP_HOLD, "Menu", true);
+            app->menu_step = 2;
+            furi_timer_start(app->tap_timer, furi_ms_to_ticks(MENU_HOLD_MS));
+        } else if(event->type == InputTypeLong) {
+            furi_timer_stop(app->tap_timer);
+            app->menu_step = 0;
+            app->ok_long_active = true;
+            g2_ui_send(app, GESTURE_TAP_HOLD, "Menu", true);
+        } else if(event->type == InputTypeRelease && app->ok_long_active) {
+.
+1195,1203c
+    if(app->locked) {
+        if(event->type == InputTypePress) app->back_count = 0;
+        return true;
+    }
+
+    if(!portrait && event->key == InputKeyOk) { /* details page: OK is the auto-lock switch */
+        if(event->type == InputTypeLong) g2_ui_toggle_auto_lock(app);
+        return true;
+    }
+
+    G2Act act = g2_ui_action(event->key, portrait);
+    if(event->type == InputTypePress) g2_ui_press(app, act);
+    if(event->type == InputTypeRelease) g2_ui_press(app, G2ActNone);
+
+    /* Hold to scroll: Long starts it, Repeat keeps it going. */
+    bool held = event->type == InputTypeLong || event->type == InputTypeRepeat;
+    if((act == G2ActUp || act == G2ActDown) && (event->type == InputTypeShort || held)) {
+        if(event->type == InputTypeRepeat && now - app->scroll_ms < SCROLL_REPEAT_MS) return true;
+        app->scroll_ms = now;
+        g2_ui_send(
+            app, act == G2ActUp ? GESTURE_SCROLL_TOP : GESTURE_SCROLL_BOTTOM,
+            act == G2ActUp ? "Scroll up" : "Scroll down", event->type != InputTypeRepeat);
+        return true;
+    }
+
+    switch(act) {
+    case G2ActBack:
+        if(event->type == InputTypeShort) g2_ui_send(app, GESTURE_DOUBLE_TAP, "Back", true);
+        if(event->type == InputTypeLong) {
+            view_dispatcher_switch_to_view(app->view_dispatcher, APP_VIEW_MAIN);
+            g2_ui_set_locked(app, true, true);
+.
+1193c
+        return true; /* never let a stray tap close the app */
+    }
+.
+1189,1191c
+        } else if(event->type == InputTypeLong && !app->locked) {
+            view_dispatcher_stop(app->view_dispatcher);
+.
+1167,1187c
+static const NotificationSequence g2_seq_sent = {
+    &message_vibro_on, &message_delay_25, &message_vibro_off, NULL};
+static const NotificationSequence g2_seq_lost = {
+    &message_vibro_on, &message_delay_50, &message_vibro_off, &message_delay_100,
+    &message_vibro_on, &message_delay_50, &message_vibro_off, NULL};
+static const NotificationSequence g2_seq_lock = {
+    &message_vibro_on, &message_delay_100, &message_vibro_off, NULL};
+
+/* back in range: three quick taps; gone: one long buzz */
+static const NotificationSequence g2_seq_link_up = {
+    &message_vibro_on, &message_delay_25, &message_vibro_off, &message_delay_100,
+    &message_vibro_on, &message_delay_25, &message_vibro_off, &message_delay_100,
+    &message_vibro_on, &message_delay_25, &message_vibro_off, NULL};
+static const NotificationSequence g2_seq_link_down = {
+    &message_vibro_on, &message_delay_500, &message_vibro_off, NULL};
+
+static void g2_ui_key_box(Canvas* c, int x, int y, int w, int h, bool pressed) {
+    canvas_set_color(c, ColorBlack);
+    if(pressed) {
+        canvas_draw_rbox(c, x, y, w, h, 3);
+        canvas_set_color(c, ColorWhite);
+    } else {
+        canvas_draw_rframe(c, x, y, w, h, 3);
+    }
+}
+
+static void g2_ui_draw(Canvas* c, void* ctx) {
+    G2UiModel* m = ctx;
+    bool on = m->link && m->glasses;
+    canvas_clear(c);
+
+    /* status bar */
+    canvas_set_color(c, ColorBlack);
+    canvas_draw_box(c, 0, 0, 64, 14);
+    canvas_set_color(c, ColorWhite);
+    canvas_set_font(c, FontPrimary);
+    const char* status = m->error ? "Error" : m->locked ? "Locked" : on ? "Connected" : "Searching";
+    canvas_draw_str_aligned(c, 32, 11, AlignCenter, AlignBottom, status);
+    canvas_set_color(c, ColorBlack);
+    canvas_set_font(c, FontSecondary);
+
+    /* one line of feedback */
+    char buf[24];
+    const char* note = buf;
+    if(m->error) {
+        note = "Restart app";
+    } else if(m->note_ticks) {
+        note = m->note;
+    } else if(!on && m->wait_s >= SEARCH_FIX_S) {
+        note = (m->wait_s / 3) % 2 ? "on phone" : "Tap Fix ring";
+    } else if(!on && m->wait_s >= SEARCH_HINT_S) {
+        note = (m->wait_s / 3) % 2 ? "Phone BT on?" : "Wake glasses";
+    } else {
+        snprintf(buf, sizeof(buf), "Battery %u%%", m->battery);
+    }
+    canvas_draw_str_aligned(c, 32, 25, AlignCenter, AlignBottom, note);
+
+    if(m->locked) {
+        canvas_draw_rframe(c, 23, 42, 18, 22, 8); /* shackle */
+        canvas_draw_rframe(c, 24, 43, 16, 20, 7);
+        canvas_draw_rbox(c, 17, 54, 30, 24, 3);
+        canvas_set_color(c, ColorWhite);
+        canvas_draw_disc(c, 32, 63, 2);
+        canvas_draw_box(c, 31, 64, 3, 7);
+        canvas_set_color(c, ColorBlack);
+        canvas_draw_str_aligned(c, 32, 100, AlignCenter, AlignBottom, "Press Back");
+        canvas_draw_str_aligned(c, 32, 110, AlignCenter, AlignBottom, "3 times");
+        canvas_draw_str_aligned(c, 32, 120, AlignCenter, AlignBottom, "to unlock");
+        return;
+    }
+
+    /* the pad, as the thumb finds it in this grip */
+    g2_ui_key_box(c, 21, 29, 22, 19, m->pressed == G2ActUp);
+    canvas_draw_triangle(c, 32, 41, 9, 5, CanvasDirectionBottomToTop);
+    g2_ui_key_box(c, 0, 50, 17, 19, m->pressed == G2ActBack);
+    canvas_draw_line(c, 4, 59, 12, 59);
+    canvas_draw_line(c, 4, 59, 7, 56);
+    canvas_draw_line(c, 4, 59, 7, 62);
+    g2_ui_key_box(c, 18, 50, 28, 19, m->pressed == G2ActMenu);
+    canvas_draw_str_aligned(c, 32, 63, AlignCenter, AlignBottom, "Menu");
+    g2_ui_key_box(c, 47, 50, 17, 19, m->pressed == G2ActSelect);
+    canvas_draw_disc(c, 55, 59, 3);
+    canvas_set_color(c, ColorBlack);
+    canvas_draw_str(c, 0, 79, "Back");
+    canvas_draw_str_aligned(c, 64, 79, AlignRight, AlignBottom, "Select");
+    g2_ui_key_box(c, 21, 81, 22, 19, m->pressed == G2ActDown);
+    canvas_draw_triangle(c, 32, 88, 9, 5, CanvasDirectionTopToBottom);
+
+    canvas_set_color(c, ColorBlack);
+    canvas_draw_line(c, 0, 104, 63, 104);
+    canvas_draw_str(c, 4, 115, "Hold");
+    canvas_draw_line(c, 26, 111, 33, 111);
+    canvas_draw_line(c, 26, 111, 29, 108);
+    canvas_draw_line(c, 26, 111, 29, 114);
+    canvas_draw_str(c, 38, 115, "lock");
+    canvas_draw_str_aligned(c, 32, 126, AlignCenter, AlignBottom, "Hold Back exit");
+}
+
+static void g2_ui_note(G2RingApp* app, const char* text) {
+    with_view_model(
+        app->view_ui, G2UiModel * m,
+        {
+            snprintf(m->note, sizeof(m->note), "%s", text);
+            m->note_ticks = 2;
+        },
+        true);
+}
+
+static void g2_ui_press(G2RingApp* app, G2Act act) {
+    with_view_model(app->view_ui, G2UiModel * m, { m->pressed = act; }, true);
+}
+
+/* Send one gesture and tell the user, by touch and on screen, whether it left. */
+static void g2_ui_send(G2RingApp* app, uint8_t type, const char* label, bool buzz) {
+    G2EmitResult r = g2_ring_emit(app, type, label);
+    if(r == G2EmitTooSoon) return; /* key bounce / two keys at once */
+    g2_ui_note(app, r == G2EmitSent ? label : "Not sent");
+    if(!buzz) return;
+    if(r == G2EmitSent) {
+        notification_message(app->notif, &g2_seq_sent);
+    } else {
+        notification_message(app->notif, &g2_seq_lost);
+    }
+}
+
+static void g2_ui_set_locked(G2RingApp* app, bool locked, bool buzz) {
+    app->locked = locked;
+    app->back_count = 0;
+    with_view_model(
+        app->view_ui, G2UiModel * m,
+        {
+            m->locked = locked;
+            m->pressed = G2ActNone;
+            m->note_ticks = 0;
+        },
+        true);
+    if(buzz) notification_message(app->notif, &g2_seq_lock);
+}
+
+static void g2_ui_show_auto_lock(G2RingApp* app) {
+    with_view_model(app->view, G2RingModel * m, { m->auto_lock = app->auto_lock; }, true);
+}
+
+static void g2_ui_load_auto_lock(G2RingApp* app) {
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    app->auto_lock = !storage_file_exists(storage, AUTO_LOCK_OFF_PATH);
+    furi_record_close(RECORD_STORAGE);
+    g2_ui_show_auto_lock(app);
+}
+
+static void g2_ui_toggle_auto_lock(G2RingApp* app) {
+    app->auto_lock = !app->auto_lock;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    if(app->auto_lock) {
+        storage_simply_remove(storage, AUTO_LOCK_OFF_PATH);
+    } else {
+        File* file = storage_file_alloc(storage);
+        storage_file_open(file, AUTO_LOCK_OFF_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS);
+        storage_file_close(file);
+        storage_file_free(file);
+    }
+    furi_record_close(RECORD_STORAGE);
+    g2_ui_show_auto_lock(app);
+    notification_message(app->notif, &g2_seq_lock);
+}
+
+/* GUI thread, once a second. */
+static void g2_ui_tick(G2RingApp* app) {
+    uint8_t pct = furi_hal_power_get_pct();
+    bool changed = pct != app->battery;
+    app->battery = pct;
+    bool redraw = false;
+    bool linked = false;
+    with_view_model(
+        app->view_ui, G2UiModel * m,
+        {
+            bool on = m->link && m->glasses;
+            linked = on;
+            if(m->battery != pct) redraw = true;
+            m->battery = pct;
+            if(m->note_ticks && --m->note_ticks == 0) redraw = true;
+            m->wait_s = on ? 0 : m->wait_s + 1;
+            if(!on && m->wait_s >= SEARCH_HINT_S && m->wait_s % 3 == 0) redraw = true;
+        },
+        redraw);
+    /* Keep the level the glasses show honest, without spamming the link. */
+    if(changed) g2_ring_send_battery(app);
+
+    app->link_gone_s = linked ? 0 : (uint8_t)MIN(app->link_gone_s + 1, LINK_LOST_S);
+    if(linked && !app->link_told) {
+        app->link_told = true;
+        notification_message(app->notif, &g2_seq_link_up);
+    } else if(app->link_told && app->link_gone_s >= LINK_LOST_S) {
+        app->link_told = false;
+        notification_message(app->notif, &g2_seq_link_down);
+    }
+
+    if(app->auto_lock && !app->locked && ++app->idle_s >= AUTO_LOCK_S) {
+        view_dispatcher_switch_to_view(app->view_dispatcher, APP_VIEW_MAIN);
+        g2_ui_set_locked(app, true, false); /* silent: nobody is touching it */
+    }
+}
+
+static G2Act g2_ui_action(InputKey key, bool portrait) {
+    if(!portrait) { /* details page: keys arrive unrotated */
+        switch(key) {
+        case InputKeyRight: key = InputKeyUp; break;
+        case InputKeyLeft: key = InputKeyDown; break;
+        case InputKeyUp: key = InputKeyLeft; break;
+        case InputKeyDown: key = InputKeyRight; break;
+        default: break;
+        }
+    }
+    switch(key) {
+    case InputKeyUp: return G2ActUp;
+    case InputKeyDown: return G2ActDown;
+    case InputKeyLeft: return G2ActBack;
+    case InputKeyRight: return G2ActSelect;
+    case InputKeyOk: return G2ActMenu;
+    default: return G2ActNone;
+    }
+}
+
+static bool g2_ui_input(G2RingApp* app, InputEvent* event, bool portrait) {
+    uint32_t now = g2_ring_now_ms();
+    app->idle_s = 0;
+
+    if(event->key == InputKeyBack) {
+        if(event->type == InputTypeShort) {
+            if(app->locked) {
+                if(now - app->back_ms > UNLOCK_WINDOW_MS) app->back_count = 0;
+                if(app->back_count == 0) app->back_ms = now;
+                if(++app->back_count >= 3) g2_ui_set_locked(app, false, true);
+            } else { /* flip between the main screen and the details page */
+                view_dispatcher_switch_to_view(
+                    app->view_dispatcher, portrait ? APP_VIEW_DETAILS : APP_VIEW_MAIN);
+.
+1164,1165c
+/* ---- main screen (portrait: the Flipper held with its RIGHT key on top) -- */
+.
+1160c
+        canvas_draw_str(canvas, 2, (int32_t)(46 + i * 8), m->lines[idx]);
+.
+1155c
+    canvas_draw_str(canvas, 2, 36, m->ble_mac[0] ? m->ble_mac : "mac (unknown)");
+.
+1147,1151c
+    canvas_draw_line(canvas, 0, 38, 127, 38);
+.
+1145c
+        canvas_draw_str(canvas, 2, 27, buf);
+.
+1135c
+        snprintf(buf, sizeof(buf), "Auto-lock %s (hold OK)", m->auto_lock ? "ON" : "OFF");
+.
+1120c
+    canvas_draw_str(canvas, 2, 9, m->svc_error ? "Details *SVC ERR*" : "Details");
+.
+670,671c
+                view_dispatcher_send_custom_event(app->view_dispatcher, G2RingEventSendBattery);
+.
+588c
+            sent = !ble_gatt_characteristic_update(
+.
+472c
+    g2_ring_log(app, sent ? "> battery SENT" : "! bat not sent");
+.
+469d
+464,465c
+        g2_ring_out_buf[4] = app->battery;
+        g2_ring_out_buf[5] = furi_hal_power_is_charging() ? 1 : 0;
+.
+449a
+    return result;
+.
+442a
+            result = G2EmitSent;
+.
+428,429c
+        /* Swipes carry a delta and a speed (0x1020 in even-g2-ring). Zeros scroll
+         * the dashboard, but the News page ignored them (seen on fw 2.5.1.12). */
+        bool swipe = type == GESTURE_SCROLL_TOP || type == GESTURE_SCROLL_BOTTOM;
+        g2_ring_out_buf[5] = swipe ? 0x20 : 0x00; /* AUX */
+        g2_ring_out_buf[6] = swipe ? 0x10 : 0x00; /* SPEED */
+.
+420a
+        result = G2EmitTooSoon;
+.
+398a
+    G2EmitResult result = G2EmitLost;
+.
+396c
+static G2EmitResult g2_ring_emit(G2RingApp* app, uint8_t type, const char* tag) {
+.
+365a
+    with_view_model(app->view_ui, G2UiModel * m, { m->error = true; }, true);
+.
+358a
+    with_view_model(app->view_ui, G2UiModel * m, { m->link = on; }, true);
+.
+351a
+    with_view_model(app->view_ui, G2UiModel * m, { m->glasses = on; }, true);
+.
+321a
+    G2RingEventUiTick,
+.
+296a
+    NotificationApp* notif;
+    FuriTimer* ui_timer;
+    bool auto_lock;    /* these four: GUI thread only */
+    uint32_t idle_s;   /* seconds since the last key event */
+    bool link_told;    /* the user was last told "connected" */
+    uint8_t link_gone_s;
+    bool ai_held; /* Select held: LONG_PRESS sent, RELEASE owed */
+    bool locked; /* these five: GUI thread only */
+    uint8_t back_count;
+    uint32_t back_ms;
+    uint32_t scroll_ms;
+    uint8_t battery;
+.
+295c
+    View* view;    /* details page (the original screen) */
+    View* view_ui; /* main screen */
+.
+261a
+typedef enum { G2ActNone, G2ActUp, G2ActDown, G2ActBack, G2ActSelect, G2ActMenu } G2Act;
+typedef enum { G2EmitSent, G2EmitTooSoon, G2EmitLost } G2EmitResult;
+
+/* Main screen state. The details page keeps using G2RingModel. */
+typedef struct {
+    bool link, glasses, error, locked;
+    G2Act pressed;
+    uint8_t battery;
+    uint8_t note_ticks; /* seconds the note stays up */
+    char note[16];
+    uint32_t wait_s; /* seconds without the glasses */
+} G2UiModel;
+
+.
+255a
+    bool auto_lock;
+.
+237a
+#define APP_VIEW_DETAILS 2
+#define SEARCH_HINT_S 45       /* searching this long: suggest what to check */
+#define SEARCH_FIX_S 60        /* still nothing: the glasses probably forgot this ring */
+#define SCROLL_REPEAT_MS 250   /* hold-to-scroll speed; must stay above G2_MIN_REPORT_GAP_MS */
+#define AUTO_LOCK_S 60         /* lock after this long without a key */
+#define LINK_LOST_S 3          /* ignore shorter dropouts */
+#define AUTO_LOCK_OFF_PATH APP_DATA_PATH("autolock_off") /* exists = switched off */
+#define UNLOCK_WINDOW_MS 2000  /* three Back taps must fit in this */
+.
+132c
+#ifndef ADV_KICK_MS
+#define ADV_KICK_MS 5000
+#endif
+.
+125a
+/* Finger down. even-g2-ring sends it before LONG_PRESS. What a long press opens is a
+ * setting on the glasses. */
+#define GESTURE_TOUCH_DOWN         0x0A
+.
+100a
+#include <notification/notification_messages.h>
+#include <storage/storage.h>
+.
+1a
+ * G2 Remote -- a friendlier build of g2_ring (github.com/Pseudosance/g2-controller, 7540811).
+ * Added here: portrait main screen, vibration, hold to scroll, key lock, hold-to-exit and
+ * the real battery level. The original screen is the details page (tap Back).
+ * The BLE side is unchanged. Key handling lives in g2_ui_input(); the original
+ * description follows and its button map is superseded by that function.
+ *
+.

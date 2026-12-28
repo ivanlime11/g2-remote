@@ -1,0 +1,6 @@
+build/
+tools/pair_g2_ring
+tools/flipper_address.txt
+tools/last_*.log
+__pycache__/
+.DS_Store

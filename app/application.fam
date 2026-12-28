@@ -1,0 +1,12 @@
+App(
+    appid="g2_remote",
+    name="G2 Remote",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="g2_ring_app",
+    requires=["gui", "bt", "notification", "storage"],
+    stack_size=4 * 1024,
+    fap_version="0.1",
+    fap_category="Bluetooth",
+    fap_description="Control Even G2 glasses by acting as an R1 ring",
+    fap_icon="icon.png",
+)
